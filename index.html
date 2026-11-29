@@ -75,7 +75,16 @@ h1.page{font-size:1.5rem;font-weight:800;margin:.1rem 0 1rem;letter-spacing:-.01
 .seg{display:inline-flex;background:var(--glass);border:1px solid var(--card-brd);border-radius:12px;padding:3px}
 .seg button{padding:7px 14px;border-radius:9px;font-weight:600;font-size:.88rem;color:var(--muted)}
 .seg button.on{background:var(--accent);color:#fff}
-input,select{font:inherit;color:var(--fg);background:var(--glass);border:1px solid var(--card-brd);border-radius:12px;padding:10px 12px;outline:none;width:100%}
+.dl-check{flex:0 0 auto;width:24px;height:24px;margin-top:1px;border-radius:50%;border:2px solid var(--accent);
+  display:grid;place-items:center;color:#fff;font-weight:800;font-size:.8rem;transition:background .15s}
+.dl-check:hover{background:color-mix(in srgb,var(--accent) 25%,transparent)}
+.dl-check.on{background:var(--accent)}
+.dl.done .dl-title{text-decoration:line-through;color:var(--muted)}
+.dl-tag{font-size:.72rem;padding:2px 9px}
+.dl-form{display:flex;flex-direction:column;gap:10px}
+.dl-form .lbl{margin:0 0 4px 2px}
+textarea{resize:vertical}
+input,select,textarea{font:inherit;color:var(--fg);background:var(--glass);border:1px solid var(--card-brd);border-radius:12px;padding:10px 12px;outline:none;width:100%}
 input::placeholder{color:var(--faint)}
 .bar{width:4px;align-self:stretch;border-radius:3px;background:var(--accent)}
 .now{outline:2px solid var(--accent);outline-offset:0}
@@ -386,17 +395,113 @@ async function tabGrades(c){
 }
 
 /* ============ tab: deadlines ============ */
+/* API (v2, NestJS): list POST deadlines {is_completed} (?cursor=), create PUT deadlines
+   {title,description?,discipline?,expires_at,emails[],groups[]}, toggle POST|DELETE deadlines/{id}/complete,
+   DELETE deadlines/{id}, groups GET deadlines/groups, disciplines GET deadlines/disciplines.
+   A group deadline is just one with the group id in `groups` (same as App X). */
+let meEmail=null, dlMeta=null;
+async function myEmail(){ if(!meEmail){ try{ meEmail=(await api("dump/me")).email; }catch{} } return meEmail; }
+const fmtDue = d => new Intl.DateTimeFormat("ru-RU",{...MSK,day:"numeric",month:"long",hour:"2-digit",minute:"2-digit"}).format(d);
+
 async function tabDeadlines(c){
-  page(c,"Дедлайны"); const s=spin(c);
-  try{ const r=await api("deadlines","/v2/",{method:"POST",body:{is_completed:false}}); s.remove();
-    const items=(r.items||[]).sort((a,b)=>new Date(a.expires_at||0)-new Date(b.expires_at||0));
-    if(!items.length){c.append(el("div",{class:"empty"},"Активных дедлайнов нет"));return;}
-    for(const d of items){ const due=d.expires_at?new Date(d.expires_at):null; const over=due&&due<new Date();
-      c.append(el("div",{class:"glass card row",style:"align-items:center"},el("span",{style:"color:var(--accent)"},"○"),
-        el("div",{},el("div",{style:"font-weight:600"},d.title),
-          due?el("div",{class:"cap "+(over?"":"muted"),style:over?"color:#e5484d":""},"до "+new Intl.DateTimeFormat("ru-RU",{...MSK,day:"numeric",month:"long",hour:"2-digit",minute:"2-digit"}).format(due)):null)));
-    }
-  }catch(e){s.remove();c.append(el("div",{class:"empty"},"Ошибка: "+e.message));}
+  let done=false, cursor=null;
+  const seg=el("div",{class:"seg"});
+  [[false,"Активные"],[true,"Выполненные"]].forEach(([k,n])=>
+    seg.append(el("button",{class:k?"":"on",onclick:(e)=>{done=k;[...seg.children].forEach(b=>b.classList.remove("on"));e.target.classList.add("on");reload();}},n)));
+  const addBtn=el("button",{class:"btn primary sm",style:"margin-left:auto",onclick:()=>openDeadlineForm(reload)},"＋ Новый дедлайн");
+  const list=el("div"); const more=el("div");
+  page(c,"Дедлайны",el("div",{class:"toolbar"},seg,addBtn),list,more);
+  function reload(){ cursor=null; list.innerHTML=""; fetchPage(); }
+  async function fetchPage(){
+    more.innerHTML=""; const s=spin(list.childElementCount?more:list);
+    try{ const r=await api("deadlines"+(cursor?"?cursor="+encodeURIComponent(cursor):""),"/v2/",{method:"POST",body:{is_completed:done}});
+      s.remove(); await myEmail();
+      const items=(r.items||[]).sort((a,b)=>done?new Date(b.expires_at||0)-new Date(a.expires_at||0):new Date(a.expires_at||0)-new Date(b.expires_at||0));
+      if(!items.length&&!list.childElementCount){ list.append(el("div",{class:"empty"},done?"Выполненных дедлайнов нет":"Активных дедлайнов нет")); return; }
+      for(const d of items) list.append(deadlineCard(d,list));
+      cursor=r.next_cursor||null;
+      if(cursor) more.append(el("button",{class:"btn",style:"width:100%",onclick:fetchPage},"Показать ещё"));
+    }catch(e){ s.remove(); list.append(el("div",{class:"empty"},"Ошибка: "+e.message)); }
+  }
+  reload();
+}
+
+function deadlineCard(d,list){
+  const due=d.expires_at?new Date(d.expires_at):null;
+  const isDone=d.completion_status==="COMPLETED"||d.completion_status==="COMPLETED_LATE";
+  const over=!isDone&&due&&due<new Date();
+  const groups=(d.preview_groups||[]).map(g=>g.title.replace(/\s*\(Академическая группа\)/,""));
+  const author=d.created_by&&d.created_by.email!==meEmail?d.created_by.full_name:null;
+  const chk=el("button",{class:"dl-check"+(isDone?" on":""),title:isDone?"Вернуть в активные":"Отметить выполненным","aria-label":"Выполнено"},isDone?"✓":"");
+  const node=el("div",{class:"glass card row dl"+(isDone?" done":""),style:"align-items:flex-start"},chk,
+    el("div",{style:"flex:1;min-width:0"},
+      el("div",{class:"dl-title",style:"font-weight:600"},d.title),
+      d.discipline?el("div",{class:"cap muted"},d.discipline):null,
+      d.description?el("div",{class:"cap",style:"margin-top:4px;white-space:pre-wrap"},d.description):null,
+      el("div",{class:"cap",style:"margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;align-items:center"},
+        due?el("span",{class:over?"":"muted",style:over?"color:#e5484d;font-weight:600":""},(over?"просрочен · ":"до ")+fmtDue(due)):null,
+        d.completion_status==="COMPLETED_LATE"?el("span",{class:"faint"},"· сдан с опозданием"):null,
+        ...groups.map(g=>el("span",{class:"pill dl-tag"},"👥 "+g)),
+        !groups.length?el("span",{class:"pill dl-tag"},"🔒 Личный"):null,
+        author?el("span",{class:"faint"},"· от "+author):null)),
+    d.permissions&&d.permissions.can_delete?el("button",{class:"btn sm",title:"Удалить",onclick:del},"🗑"):null);
+  chk.addEventListener("click",async()=>{
+    chk.disabled=true; node.style.opacity=".5";
+    try{ await api(`deadlines/${d.id}/complete`,"/v2/",{method:isDone?"DELETE":"POST"}); node.remove(); emptyCheck(); }
+    catch(e){ node.style.opacity=""; chk.disabled=false; alert("Не удалось: "+e.message); }
+  });
+  async function del(){
+    const msg=groups.length?`Удалить «${d.title}»? Он пропадёт у всей группы (${groups.join(", ")}).`:`Удалить «${d.title}»?`;
+    if(!confirm(msg)) return;
+    try{ await api(`deadlines/${d.id}`,"/v2/",{method:"DELETE"}); node.remove(); emptyCheck(); }
+    catch(e){ alert("Не удалось удалить: "+e.message); }
+  }
+  function emptyCheck(){ if(list&&!list.childElementCount) list.append(el("div",{class:"empty"},"Здесь пока пусто")); }
+  return node;
+}
+
+async function openDeadlineForm(onCreated){
+  const host=el("div",{},el("div",{class:"spinner"})); openModal(host);
+  if(!dlMeta) dlMeta=await Promise.all([
+    api("deadlines/groups","/v2/").catch(()=>[]), api("deadlines/disciplines","/v2/").catch(()=>[])]);
+  const [groups,discs]=dlMeta, me=await myEmail();
+  const tomorrow=new Date(Date.now()+864e5);
+  const title=el("input",{placeholder:"Название, напр. ДЗ №3 по матанализу",maxlength:"200",required:""});
+  const desc=el("textarea",{placeholder:"Описание (необязательно)",maxlength:"3000",rows:"3"});
+  const dl=el("datalist",{id:"dlDiscs"},...discs.map(x=>el("option",{value:x})));
+  const disc=el("input",{placeholder:"Дисциплина (необязательно)",list:"dlDiscs",maxlength:"200"});
+  const date=el("input",{type:"date",value:isoDay(tomorrow)});
+  const time=el("input",{type:"time",value:"23:59"});
+  let target="me";
+  const tSeg=el("div",{class:"seg",style:"flex-wrap:wrap"});
+  const opts=[["me","🔒 Только я"],...groups.map(g=>[g.id,"👥 "+g.title.replace(/\s*\(Академическая группа\)/,"")])];
+  const note=el("div",{class:"cap muted",style:"margin-top:6px"});
+  const syncNote=()=>{ const g=groups.find(x=>x.id===target);
+    note.textContent=g?`Дедлайн увидят все участники группы (${(g.emails||[]).length} чел.) — как в HSE App X.`:"Дедлайн увидите только вы."; };
+  for(const [id,n] of opts) tSeg.append(el("button",{type:"button",class:id==="me"?"on":"",onclick:(e)=>{target=id;[...tSeg.children].forEach(b=>b.classList.remove("on"));e.currentTarget.classList.add("on");syncNote();}},n));
+  syncNote();
+  const err=el("div",{class:"cap",style:"color:#e5484d;min-height:1em"});
+  const submit=el("button",{class:"btn primary",type:"submit",style:"width:100%;margin-top:4px"},"Создать");
+  const form=el("form",{class:"dl-form",onsubmit:async(e)=>{
+    e.preventDefault(); err.textContent="";
+    const t=title.value.trim(); if(!t){ err.textContent="Введите название"; return; }
+    if(!date.value){ err.textContent="Выберите дату"; return; }
+    const exp=new Date(`${date.value}T${time.value||"23:59"}:00+03:00`);  // Moscow time, like the rest of the app
+    if(isNaN(exp)){ err.textContent="Неверная дата"; return; }
+    const body={title:t,expires_at:exp.toISOString(),emails:me?[me]:[],groups:target==="me"?[]:[target]};
+    if(desc.value.trim()) body.description=desc.value.trim();
+    if(disc.value.trim()) body.discipline=disc.value.trim();
+    submit.disabled=true; submit.textContent="Создаём…";
+    try{ await api("deadlines","/v2/",{method:"PUT",body}); closeModal(); onCreated&&onCreated(); }
+    catch(e2){ err.textContent="Не удалось создать: "+e2.message; submit.disabled=false; submit.textContent="Создать"; }
+  }},
+    el("h2",{style:"margin:0 0 14px"},"Новый дедлайн"),
+    title,desc,disc,dl,
+    el("div",{class:"row"},el("div",{style:"flex:1"},el("div",{class:"cap muted lbl"},"Дата (МСК)"),date),el("div",{style:"flex:1"},el("div",{class:"cap muted lbl"},"Время"),time)),
+    el("div",{},el("div",{class:"cap muted lbl"},"Для кого"),tSeg,note),
+    err,submit);
+  host.replaceChildren(form);
+  title.focus();
 }
 
 /* ============ tab: notifications ============ */
